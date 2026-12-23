@@ -1,0 +1,73 @@
+---
+# DESTRUCTIVE: removes every OpenHPC package, Slurm config/state and Spack.
+# Does not touch AlmaLinux, the NVIDIA driver, the network setup or /home/hpc.
+- name: Remove OpenHPC, Slurm and Spack
+  hosts: cluster
+  become: true
+  gather_facts: false
+  vars_prompt:
+    - name: confirm
+      prompt: This deletes OpenHPC, Slurm and ~/spack on both nodes. Type WIPE to continue
+      private: false
+
+  tasks:
+    - name: Stop unless confirmed
+      ansible.builtin.assert:
+        that: confirm == 'WIPE'
+        fail_msg: Nothing was changed.
+
+    - name: Find the login user
+      ansible.builtin.command: whoami
+      become: false
+      changed_when: false
+      register: login
+
+    - name: Back up Slurm and Spack settings
+      ansible.builtin.shell: >
+        tar --ignore-failed-read -czf /root/pre-wipe.tgz
+        /etc/slurm /etc/slurm.bak /etc/exports /home/{{ login.stdout }}/.spack/*.yaml
+        2>/dev/null || true
+      args:
+        creates: /root/pre-wipe.tgz
+
+    - name: Copy the backup to the main PC
+      ansible.builtin.fetch:
+        src: /root/pre-wipe.tgz
+        dest: "backups/{{ inventory_hostname }}-pre-wipe.tgz"
+        flat: true
+
+    - name: Stop Slurm
+      ansible.builtin.shell: systemctl disable --now slurmd slurmctld 2>/dev/null || true
+      changed_when: false
+
+    - name: Unmount node1's software folder from compute nodes
+      ansible.posix.mount:
+        path: /opt/ohpc/pub
+        state: absent
+      when: "'compute' in group_names"
+
+    - name: Remove OpenHPC packages but keep shared dependencies
+      ansible.builtin.command: dnf -y remove --noautoremove *-ohpc ohpc-*
+      register: removed
+      changed_when: "'Removed:' in removed.stdout"
+
+    - name: Remove old NFS exports from the OpenHPC guide
+      ansible.builtin.lineinfile:
+        path: /etc/exports
+        regexp: '^/(home|opt/ohpc/pub)\s+\*'
+        state: absent
+
+    - name: Delete leftover files
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/slurm
+        - /etc/slurm.bak
+        - /etc/munge/munge.key
+        - /var/spool/slurmctld
+        - /var/spool/slurmd
+        - /var/log/slurm
+        - /opt/ohpc
+        - "/home/{{ login.stdout }}/spack"
+        - "/home/{{ login.stdout }}/.spack"

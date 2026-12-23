@@ -1,0 +1,30 @@
+# Managed by Ansible (openhpc.yml). Do not edit by hand.
+ClusterName=homelab
+SlurmctldHost={{ groups['head'][0] }}
+SlurmUser=slurm
+AuthType=auth/munge
+
+StateSaveLocation=/var/spool/slurmctld
+SlurmdSpoolDir=/var/spool/slurmd
+SlurmctldLogFile=/var/log/slurm/slurmctld.log
+SlurmdLogFile=/var/log/slurm/slurmd.log
+
+ProctrackType=proctrack/cgroup
+TaskPlugin=task/cgroup,task/affinity
+MpiDefault=pmix
+GresTypes=gpu
+PropagateResourceLimitsExcept=MEMLOCK
+LaunchParameters=use_interactive_step
+
+SchedulerType=sched/backfill
+SelectType=select/cons_tres
+SelectTypeParameters=CR_Core
+# Bring nodes back automatically after a reboot
+ReturnToService=2
+
+{% for h in groups['cluster'] %}
+{% set hw = hostvars[h].slurm_hw %}
+{% set mem = hw | regex_search('RealMemory=\d+') | replace('RealMemory=', '') | int %}
+NodeName={{ h }} {{ hw | regex_findall('(?:CPUs|Boards|SocketsPerBoard|CoresPerSocket|ThreadsPerCore)=\d+') | join(' ') }} RealMemory={{ mem - 512 }}{% if hostvars[h].gpu_count | int > 0 %} Gres=gpu:{{ hostvars[h].gpu_count }}{% endif %} State=UNKNOWN
+{% endfor %}
+PartitionName=normal Nodes=ALL Default=YES MaxTime=24:00:00 State=UP

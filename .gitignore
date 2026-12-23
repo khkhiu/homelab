@@ -1,0 +1,6 @@
+backups/
+*.key
+*.pem
+*.retry
+*vault_pass*
+.env

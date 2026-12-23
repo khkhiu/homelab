@@ -1,0 +1,122 @@
+---
+- name: Base setup for all cluster nodes
+  hosts: cluster
+  become: true
+  vars:
+    cluster_net: 10.0.0.0/24
+    cluster_hosts:
+      node1: 10.0.0.1
+      node2: 10.0.0.2
+    hpc_user: hpc
+    hpc_uid: 2000
+    ssh_key: "{{ lookup('ansible.builtin.file', lookup('ansible.builtin.env', 'HOME') + '/.ssh/id_ed25519.pub') }}"
+    ohpc_rpm: http://repos.openhpc.community/OpenHPC/4/EL_10/x86_64/ohpc-release-4-1.el10.x86_64.rpm
+
+  handlers:
+    - name: Restart chronyd
+      ansible.builtin.service:
+        name: chronyd
+        state: restarted
+
+  tasks:
+    - name: Set hostname
+      ansible.builtin.hostname:
+        name: "{{ inventory_hostname }}"
+
+    - name: Add cluster names to /etc/hosts
+      ansible.builtin.lineinfile:
+        path: /etc/hosts
+        regexp: "^{{ item.value | regex_escape }}\\s"
+        line: "{{ item.value }} {{ item.key }}"
+      loop: "{{ cluster_hosts | dict2items }}"
+
+    - name: Keep nodes awake
+      ansible.builtin.systemd_service:
+        name: "{{ item }}.target"
+        masked: true
+      loop: [sleep, suspend, hibernate, hybrid-sleep, suspend-then-hibernate]
+
+    - name: Install chrony
+      ansible.builtin.dnf:
+        name: chrony
+        state: present
+
+    - name: Let the cluster network use node1's clock
+      ansible.builtin.lineinfile:
+        path: /etc/chrony.conf
+        line: "{{ item }}"
+      loop:
+        - "allow {{ cluster_net }}"
+        - local stratum 10
+      when: "'head' in group_names"
+      notify: Restart chronyd
+
+    - name: Sync compute nodes to node1
+      ansible.builtin.lineinfile:
+        path: /etc/chrony.conf
+        line: server node1 iburst prefer
+      when: "'compute' in group_names"
+      notify: Restart chronyd
+
+    - name: Start chronyd
+      ansible.builtin.service:
+        name: chronyd
+        state: started
+        enabled: true
+
+    - name: Install EPEL and dnf plugins
+      ansible.builtin.dnf:
+        name: [epel-release, dnf-plugins-core]
+        state: present
+
+    - name: Enable the CRB repo
+      ansible.builtin.command: dnf config-manager --set-enabled crb
+      changed_when: false
+
+    - name: List installed packages
+      ansible.builtin.package_facts:
+
+    - name: Add the OpenHPC 4 repo
+      when: "'ohpc-release' not in ansible_facts.packages"
+      block:
+        - name: Download ohpc-release
+          ansible.builtin.get_url:
+            url: "{{ ohpc_rpm }}"
+            dest: /root/ohpc-release.rpm
+            checksum: md5:c5067950d479ad8debebc2b6ff502755
+            mode: "0644"
+
+        - name: Install ohpc-release
+          ansible.builtin.dnf:
+            name: /root/ohpc-release.rpm
+            state: present
+            disable_gpg_check: true
+
+    - name: Create the shared group
+      ansible.builtin.group:
+        name: "{{ hpc_user }}"
+        gid: "{{ hpc_uid }}"
+
+    - name: Create the shared user
+      ansible.builtin.user:
+        name: "{{ hpc_user }}"
+        uid: "{{ hpc_uid }}"
+        group: "{{ hpc_user }}"
+        shell: /bin/bash
+
+    - name: Create the shared user's .ssh folder
+      ansible.builtin.file:
+        path: "/home/{{ hpc_user }}/.ssh"
+        state: directory
+        owner: "{{ hpc_user }}"
+        group: "{{ hpc_user }}"
+        mode: "0700"
+
+    - name: Allow main PC to log in as the shared user
+      ansible.builtin.lineinfile:
+        path: "/home/{{ hpc_user }}/.ssh/authorized_keys"
+        line: "{{ ssh_key }}"
+        create: true
+        owner: "{{ hpc_user }}"
+        group: "{{ hpc_user }}"
+        mode: "0600"
