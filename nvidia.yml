@@ -1,0 +1,56 @@
+---
+# NVIDIA 580 legacy driver for node2's GTX 1070 Ti (Pascal).
+# node1's RTX 3050 uses the current driver and is not touched.
+- name: NVIDIA legacy driver
+  hosts: node2
+  become: true
+  tasks:
+    - name: Check Secure Boot
+      ansible.builtin.command: mokutil --sb-state
+      changed_when: false
+      failed_when: false
+      register: sb
+
+    - name: Stop if Secure Boot would block the driver
+      ansible.builtin.assert:
+        that: "'SecureBoot enabled' not in sb.stdout"
+        fail_msg: Secure Boot is on, so the driver would not load. Nothing was changed.
+
+    - name: Import the ELRepo signing key
+      ansible.builtin.rpm_key:
+        key: https://www.elrepo.org/RPM-GPG-KEY-v2-elrepo.org
+        state: present
+
+    - name: Add the ELRepo repo
+      ansible.builtin.dnf:
+        name: https://www.elrepo.org/elrepo-release-10.el10.elrepo.noarch.rpm
+        state: present
+
+    - name: Install the 580 legacy driver
+      ansible.builtin.dnf:
+        name:
+          - kmod-nvidia-580xx
+          - nvidia-x11-drv-580xx
+        state: present
+        update_cache: true
+      register: driver
+
+    - name: Reboot to load it
+      ansible.builtin.reboot:
+        reboot_timeout: 600
+      when: driver is changed
+
+    - name: Keep the GPU ready for Slurm
+      ansible.builtin.service:
+        name: nvidia-persistenced
+        state: started
+        enabled: true
+
+    - name: Check the GPU
+      ansible.builtin.command: nvidia-smi -L
+      changed_when: false
+      register: smi
+
+    - name: Show the GPU
+      ansible.builtin.debug:
+        var: smi.stdout

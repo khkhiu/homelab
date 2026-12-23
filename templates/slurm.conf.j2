@@ -25,6 +25,6 @@ ReturnToService=2
 {% for h in groups['cluster'] %}
 {% set hw = hostvars[h].slurm_hw %}
 {% set mem = hw | regex_search('RealMemory=\d+') | replace('RealMemory=', '') | int %}
-NodeName={{ h }} {{ hw | regex_findall('(?:CPUs|Boards|SocketsPerBoard|CoresPerSocket|ThreadsPerCore)=\d+') | join(' ') }} RealMemory={{ mem - 512 }}{% if hostvars[h].gpu_count | int > 0 %} Gres=gpu:{{ hostvars[h].gpu_count }}{% endif %} State=UNKNOWN
+NodeName={{ h }} {{ hw | regex_findall('(?:CPUs|Boards|SocketsPerBoard|CoresPerSocket|ThreadsPerCore)=\d+') | join(' ') }} RealMemory={{ mem - 512 }}{% if hostvars[h].gpu_types %} Gres={% for t in hostvars[h].gpu_types | unique %}gpu:{{ t }}:{{ hostvars[h].gpu_types | select('equalto', t) | list | length }}{{ '' if loop.last else ',' }}{% endfor %}{% endif %} State=UNKNOWN
 {% endfor %}
 PartitionName=normal Nodes=ALL Default=YES MaxTime=24:00:00 State=UP

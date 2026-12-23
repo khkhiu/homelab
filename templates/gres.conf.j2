@@ -1,6 +1,6 @@
 # Managed by Ansible (openhpc.yml). Do not edit by hand.
 {% for h in groups['cluster'] %}
-{% for i in range(hostvars[h].gpu_count | int) %}
-NodeName={{ h }} Name=gpu File=/dev/nvidia{{ i }}
+{% for t in hostvars[h].gpu_types %}
+NodeName={{ h }} Name=gpu Type={{ t }} File=/dev/nvidia{{ loop.index0 }}
 {% endfor %}
 {% endfor %}

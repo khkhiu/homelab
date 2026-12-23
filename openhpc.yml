@@ -158,9 +158,10 @@
       when: "'head' in group_names"
 
     - name: Restart slurmd
-      ansible.builtin.service:
+      ansible.builtin.systemd_service:
         name: slurmd
         state: restarted
+        daemon_reload: true
 
   tasks:
     - name: Create Slurm folders
@@ -181,15 +182,32 @@
       changed_when: false
       register: slurmd_c
 
-    - name: Count NVIDIA GPUs with a working driver
-      ansible.builtin.shell: ls /dev/nvidia[0-9]* 2>/dev/null | wc -l
+    - name: List NVIDIA GPUs with a working driver
+      ansible.builtin.shell: nvidia-smi --query-gpu=name --format=csv,noheader
       changed_when: false
+      failed_when: false
       register: gpus
 
+    # "NVIDIA GeForce GTX 1070 Ti" becomes "gtx1070ti"
     - name: Save hardware details
       ansible.builtin.set_fact:
         slurm_hw: "{{ slurmd_c.stdout }}"
-        gpu_count: "{{ gpus.stdout | trim | int }}"
+        gpu_types: "{{ gpus.stdout_lines | map('regex_replace', 'NVIDIA|GeForce| ', '') | map('lower') | list if gpus.rc == 0 else [] }}"
+
+    - name: Create the slurmd override folder
+      ansible.builtin.file:
+        path: /etc/systemd/system/slurmd.service.d
+        state: directory
+        mode: "0755"
+
+    - name: Start slurmd after the GPU is ready
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/slurmd.service.d/gpu.conf
+        content: |
+          [Unit]
+          After=nvidia-persistenced.service
+        mode: "0644"
+      notify: Restart slurmd
 
     - name: Write slurm.conf and gres.conf
       ansible.builtin.template:
@@ -237,6 +255,7 @@
     - name: Download Spack
       ansible.builtin.git:
         repo: https://github.com/spack/spack.git
+        update: false
         dest: /home/hpc/spack
         version: v1.2.3
         depth: 1
