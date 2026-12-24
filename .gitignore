@@ -4,3 +4,4 @@ backups/
 *.retry
 *vault_pass*
 .env
+drives.yml

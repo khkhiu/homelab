@@ -1,0 +1,46 @@
+---
+- name: Mount /beegfs on both nodes
+  hosts: cluster
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - name: Configure the client
+      ansible.builtin.lineinfile:
+        path: /etc/beegfs/beegfs-client.conf
+        regexp: "^{{ item.key }}\\s*="
+        line: "{{ item.key }} = {{ item.value }}"
+      loop:
+        - { key: sysMgmtdHost, value: 10.0.0.1 }
+        - { key: connDisableIPv6, value: "true" }
+
+    - name: Build the client without InfiniBand support
+      ansible.builtin.lineinfile:
+        path: /etc/beegfs/beegfs-client-autobuild.conf
+        regexp: '^buildArgs='
+        line: buildArgs=-j8 BEEGFS_NO_RDMA=1
+
+    - name: Set the mount point
+      ansible.builtin.copy:
+        dest: /etc/beegfs/beegfs-mounts.conf
+        content: |
+          /beegfs /etc/beegfs/beegfs-client.conf
+        mode: "0644"
+
+    - name: Build the module and mount (takes a few minutes the first time)
+      ansible.builtin.service:
+        name: beegfs-client
+        state: started
+        enabled: true
+
+    - name: Check that /beegfs is really mounted
+      ansible.builtin.command: findmnt -t beegfs /beegfs
+      changed_when: false
+
+    - name: Create a folder for the shared user
+      ansible.builtin.file:
+        path: /beegfs/hpc
+        state: directory
+        owner: hpc
+        group: hpc
+        mode: "0755"
+      run_once: true

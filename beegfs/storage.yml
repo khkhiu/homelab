@@ -1,0 +1,60 @@
+---
+- name: Storage on both hard drives
+  hosts: cluster
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - name: Set up the storage folder
+      ansible.builtin.command: >-
+        /opt/beegfs/sbin/beegfs-setup-storage -p /mnt/beegfs-hdd/storage
+        -s {{ node_id }} -i {{ node_id }}01 -m 10.0.0.1
+      args:
+        creates: /mnt/beegfs-hdd/storage/format.conf
+      vars:
+        node_id: "{{ groups['cluster'].index(inventory_hostname) + 1 }}"
+
+    - name: Use IPv4 only for storage
+      ansible.builtin.lineinfile:
+        path: /etc/beegfs/beegfs-storage.conf
+        regexp: '^connDisableIPv6\s*='
+        line: connDisableIPv6 = true
+
+    - name: Create override folders
+      ansible.builtin.file:
+        path: "/etc/systemd/system/{{ item }}.service.d"
+        state: directory
+        mode: "0755"
+      loop: [beegfs-storage, beegfs-client]
+
+    - name: Only start storage when its drive is mounted
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/beegfs-storage.service.d/homelab.conf
+        content: |
+          [Unit]
+          RequiresMountsFor=/mnt/beegfs-hdd
+          StartLimitIntervalSec=0
+
+          [Service]
+          Restart=on-failure
+          RestartSec=15
+        mode: "0644"
+
+    # Lets the nodes start in any order
+    - name: Keep trying to mount until the other node is up
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/beegfs-client.service.d/homelab.conf
+        content: |
+          [Unit]
+          StartLimitIntervalSec=0
+
+          [Service]
+          Restart=on-failure
+          RestartSec=30
+        mode: "0644"
+
+    - name: Start storage
+      ansible.builtin.systemd_service:
+        name: beegfs-storage
+        state: started
+        enabled: true
+        daemon_reload: true

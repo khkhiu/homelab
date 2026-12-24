@@ -1,0 +1,6 @@
+---
+# Copy to drives.yml and fill in the whole-drive names from: ls /dev/disk/by-id/
+# drives.yml stays out of Git because it contains serial numbers.
+beegfs_drives:
+  node1: ata-MODEL_SERIAL
+  node2: ata-MODEL_SERIAL

@@ -1,0 +1,9 @@
+---
+# BeeGFS across both nodes' hard drives, mounted at /beegfs.
+# Uses partition 1 of each drive in drives.yml. A partition that isn't XFS is
+# only erased if you add: -e erase_drives=true
+# There is no second copy: losing either drive loses most of /beegfs.
+- import_playbook: beegfs/setup.yml
+- import_playbook: beegfs/metadata.yml
+- import_playbook: beegfs/storage.yml
+- import_playbook: beegfs/client.yml

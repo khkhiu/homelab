@@ -1,0 +1,55 @@
+---
+- name: Management and metadata on node1's SSD
+  hosts: head
+  become: true
+  handlers:
+    - name: Restart management
+      ansible.builtin.service:
+        name: beegfs-mgmtd
+        state: restarted
+
+  tasks:
+    # BeeGFS avoids drives with less than 512 GiB free by default, which would
+    # leave node1's 500 GB drive unused.
+    - name: Configure management
+      ansible.builtin.copy:
+        dest: /etc/beegfs/beegfs-mgmtd.toml
+        content: |
+          log-level = "info"
+          ipv6-disable = true
+
+          [cap-pool-storage-limits]
+          inodes-low = "10M"
+          inodes-emergency = "1M"
+          space-low = "50GiB"
+          space-emergency = "10GiB"
+        mode: "0644"
+      notify: Restart management
+
+    - name: Create the management database
+      ansible.builtin.command: /opt/beegfs/sbin/beegfs-mgmtd --init
+      args:
+        creates: /var/lib/beegfs/mgmtd.sqlite
+
+    - name: Start management
+      ansible.builtin.service:
+        name: beegfs-mgmtd
+        state: started
+        enabled: true
+
+    - name: Set up the metadata folder
+      ansible.builtin.command: /opt/beegfs/sbin/beegfs-setup-meta -p /srv/beegfs/meta -s 1 -m 10.0.0.1
+      args:
+        creates: /srv/beegfs/meta/format.conf
+
+    - name: Use IPv4 only for metadata
+      ansible.builtin.lineinfile:
+        path: /etc/beegfs/beegfs-meta.conf
+        regexp: '^connDisableIPv6\s*='
+        line: connDisableIPv6 = true
+
+    - name: Start metadata
+      ansible.builtin.service:
+        name: beegfs-meta
+        state: started
+        enabled: true

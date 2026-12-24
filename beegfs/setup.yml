@@ -1,0 +1,116 @@
+---
+- name: BeeGFS packages, drives and secrets
+  hosts: cluster
+  become: true
+  any_errors_fatal: true
+  vars_files: [../drives.yml]
+  vars:
+    beegfs_release: https://www.beegfs.io/release/beegfs_8.5
+    erase_drives: false
+    drive_part: "/dev/disk/by-id/{{ beegfs_drives[inventory_hostname] }}-part1"
+    head: "{{ groups['head'][0] }}"
+
+  tasks:
+    - name: Look for the drive
+      ansible.builtin.stat:
+        path: "{{ drive_part }}"
+      register: part
+
+    - name: Stop if the drive is missing
+      ansible.builtin.assert:
+        that: part.stat.exists
+        fail_msg: "{{ drive_part }} was not found. Nothing was changed."
+
+    - name: Read the drive's current format
+      ansible.builtin.command: "blkid -p -o value -s TYPE {{ drive_part }}"
+      changed_when: false
+      failed_when: fs_type.rc not in [0, 2]
+      register: fs_type
+
+    - name: Stop before erasing unless told to
+      ansible.builtin.assert:
+        that: fs_type.stdout == 'xfs' or erase_drives | bool
+        fail_msg: >-
+          {{ drive_part }} is '{{ fs_type.stdout }}', not xfs. Nothing was changed.
+          Add -e erase_drives=true to erase it.
+
+    - name: Import the BeeGFS signing key
+      ansible.builtin.rpm_key:
+        key: "{{ beegfs_release }}/gpg/GPG-KEY-beegfs"
+        state: present
+
+    - name: Add the BeeGFS repo
+      ansible.builtin.get_url:
+        url: "{{ beegfs_release }}/dists/beegfs-rhel10.repo"
+        dest: /etc/yum.repos.d/beegfs.repo
+        mode: "0644"
+
+    - name: Install what the client module needs to build
+      ansible.builtin.dnf:
+        name:
+          - "kernel-devel-{{ ansible_facts.kernel }}"
+          - elfutils-libelf-devel
+          - gcc
+          - make
+          - xfsprogs
+        state: present
+
+    - name: Install BeeGFS
+      ansible.builtin.dnf:
+        name: "{{ common + (head_only if 'head' in group_names else []) }}"
+        state: present
+      vars:
+        common: [beegfs-storage, beegfs-client, beegfs-tools]
+        head_only: [beegfs-mgmtd, libbeegfs-license, beegfs-meta]
+
+    - name: Format the drive as XFS
+      ansible.builtin.command: "mkfs.xfs -f {{ drive_part }}"
+      when: fs_type.stdout != 'xfs'
+      changed_when: true
+
+    - name: Mount the drive
+      ansible.posix.mount:
+        src: "{{ drive_part }}"
+        path: /mnt/beegfs-hdd
+        fstype: xfs
+        opts: noatime,nofail
+        state: mounted
+
+    # Every BeeGFS service must hold the same secret
+    - name: Create the shared secret and TLS certificate on node1
+      ansible.builtin.shell: |
+        set -e
+        umask 077
+        cd /etc/beegfs
+        if [ ! -s conn.auth ]; then
+          openssl rand -hex 64 > conn.auth
+          echo created
+        fi
+        if [ ! -s cert.pem ] || [ ! -s key.pem ]; then
+          openssl req -x509 -nodes -days 3650 -newkey rsa:3072 \
+            -keyout key.pem -out cert.pem -subj "/CN={{ head }}" \
+            -addext "subjectAltName=DNS:{{ head }},DNS:localhost,IP:10.0.0.1,IP:127.0.0.1" 2>/dev/null
+          echo created
+        fi
+      register: secrets
+      changed_when: "'created' in secrets.stdout"
+      when: "'head' in group_names"
+
+    - name: Read the secret and certificate
+      ansible.builtin.slurp:
+        src: "/etc/beegfs/{{ item }}"
+      loop: [conn.auth, cert.pem]
+      delegate_to: "{{ head }}"
+      run_once: true
+      register: shared
+      no_log: true
+
+    - name: Install them on every node
+      ansible.builtin.copy:
+        content: "{{ item.content | b64decode }}"
+        dest: "/etc/beegfs/{{ item.item }}"
+        owner: root
+        group: root
+        mode: "{{ '0400' if item.item == 'conn.auth' else '0644' }}"
+      loop: "{{ shared.results }}"
+      no_log: true
