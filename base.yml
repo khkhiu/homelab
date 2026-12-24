@@ -64,17 +64,27 @@
         state: started
         enabled: true
 
-    - name: Install EPEL and dnf plugins
+    - name: List installed packages
+      ansible.builtin.package_facts:
+
+    - name: Install the EPEL repo that matches this OS version
       ansible.builtin.dnf:
-        name: [epel-release, dnf-plugins-core]
+        name: "https://dl.fedoraproject.org/pub/epel/epel-release-latest-{{ os_major }}.noarch.rpm"
+        state: present
+        disable_gpg_check: true
+      when: epel_major != os_major
+      vars:
+        os_major: "{{ ansible_facts.distribution_major_version | string }}"
+        epel_major: "{{ ansible_facts.packages['epel-release'][0].version | default('none') | string }}"
+
+    - name: Install dnf plugins
+      ansible.builtin.dnf:
+        name: dnf-plugins-core
         state: present
 
     - name: Enable the CRB repo
       ansible.builtin.command: dnf config-manager --set-enabled crb
       changed_when: false
-
-    - name: List installed packages
-      ansible.builtin.package_facts:
 
     - name: Add the OpenHPC 4 repo
       when: "'ohpc-release' not in ansible_facts.packages"
