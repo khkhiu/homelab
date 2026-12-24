@@ -12,13 +12,52 @@
         depth: 1
       become_user: hpc
 
-    - name: Build for a CPU level both nodes support
+    - name: Find OpenHPC's Open MPI and the libraries it needs
+      ansible.builtin.find:
+        paths:
+          - /opt/ohpc/pub/libs/hwloc
+          - /opt/ohpc/pub/mpi
+        patterns: [ompi_info, libhwloc.so.15, libucp.so.0]
+        file_type: any
+        recurse: true
+      register: found
+      failed_when: found.matched != 3
+
+    - name: Build for both CPUs and reuse OpenHPC's Open MPI
       ansible.builtin.copy:
         dest: /home/hpc/spack/etc/spack/packages.yaml
         content: |
           packages:
             all:
               target: [x86_64_v3]
+            mpi:
+              require: [openmpi]
+              buildable: false
+            openmpi:
+              buildable: false
+              externals:
+                - spec: openmpi@{{ prefix | basename }}
+                  prefix: {{ prefix }}
+                  # Spack clears LD_LIBRARY_PATH, and Open MPI can't find these without it
+                  extra_attributes:
+                    environment:
+                      prepend_path:
+                        LD_LIBRARY_PATH: "{{ libs | join(':') }}"
+        owner: hpc
+        group: hpc
+        mode: "0644"
+      vars:
+        files: "{{ found.files | map(attribute='path') | sort }}"
+        prefix: "{{ files | select('search', 'ompi_info$') | first | dirname | dirname }}"
+        libs: "{{ files | select('search', '[.]so[.]') | map('dirname') | list }}"
+
+    - name: Build on the SSD, because /tmp is in RAM
+      ansible.builtin.copy:
+        dest: /home/hpc/spack/etc/spack/config.yaml
+        content: |
+          config:
+            build_stage:
+              - $user_cache_path/stage
         owner: hpc
         group: hpc
         mode: "0644"
