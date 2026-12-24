@@ -1,0 +1,33 @@
+---
+- name: Spack for the hpc user
+  hosts: head
+  become: true
+  tasks:
+    - name: Download Spack
+      ansible.builtin.git:
+        repo: https://github.com/spack/spack.git
+        update: false
+        dest: /home/hpc/spack
+        version: v1.2.3
+        depth: 1
+      become_user: hpc
+
+    - name: Build for a CPU level both nodes support
+      ansible.builtin.copy:
+        dest: /home/hpc/spack/etc/spack/packages.yaml
+        content: |
+          packages:
+            all:
+              target: [x86_64_v3]
+        owner: hpc
+        group: hpc
+        mode: "0644"
+
+    - name: Load Spack at login
+      ansible.builtin.lineinfile:
+        path: /home/hpc/.bashrc
+        line: . /home/hpc/spack/share/spack/setup-env.sh
+        create: true
+        owner: hpc
+        group: hpc
+        mode: "0644"

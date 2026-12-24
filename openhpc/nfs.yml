@@ -1,0 +1,44 @@
+---
+- name: Share software and the hpc home folder from node1
+  hosts: head
+  become: true
+  tasks:
+    - name: Export folders to node2 only
+      ansible.builtin.copy:
+        dest: /etc/exports.d/homelab.exports
+        content: |
+          /home/hpc 10.0.0.2(rw,no_subtree_check,no_root_squash)
+          /opt/ohpc/pub 10.0.0.2(ro,no_subtree_check)
+        mode: "0644"
+      register: exports
+
+    - name: Start the NFS server
+      ansible.builtin.service:
+        name: nfs-server
+        state: started
+        enabled: true
+
+    - name: Apply the exports
+      ansible.builtin.command: exportfs -ra
+      when: exports is changed
+
+- name: Mount the shared folders on compute nodes
+  hosts: compute
+  become: true
+  tasks:
+    - name: Allow SSH keys stored on NFS
+      ansible.posix.seboolean:
+        name: use_nfs_home_dirs
+        state: true
+        persistent: true
+
+    - name: Mount from node1
+      ansible.posix.mount:
+        src: "node1:{{ item }}"
+        path: "{{ item }}"
+        fstype: nfs
+        opts: "nfsvers=4.2,_netdev,nofail,x-systemd.automount,x-systemd.mount-timeout=30"
+        state: mounted
+      loop:
+        - /opt/ohpc/pub
+        - /home/hpc

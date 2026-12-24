@@ -1,0 +1,101 @@
+---
+- name: Slurm
+  hosts: cluster
+  become: true
+  handlers:
+    - name: Restart slurmctld
+      ansible.builtin.service:
+        name: slurmctld
+        state: restarted
+      when: "'head' in group_names"
+
+    - name: Restart slurmd
+      ansible.builtin.systemd_service:
+        name: slurmd
+        state: restarted
+        daemon_reload: true
+
+  tasks:
+    - name: Create Slurm folders
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: "{{ item.owner }}"
+        group: "{{ item.owner }}"
+        mode: "0755"
+      loop:
+        - { path: /etc/slurm, owner: root }
+        - { path: /var/log/slurm, owner: slurm }
+        - { path: /var/spool/slurmctld, owner: slurm }
+        - { path: /var/spool/slurmd, owner: root }
+
+    - name: Read each node's hardware
+      ansible.builtin.command: slurmd -C
+      changed_when: false
+      register: slurmd_c
+
+    - name: List NVIDIA GPUs with a working driver
+      ansible.builtin.shell: nvidia-smi --query-gpu=name --format=csv,noheader
+      changed_when: false
+      failed_when: false
+      register: gpus
+
+    # "NVIDIA GeForce GTX 1070 Ti" becomes "gtx1070ti"
+    - name: Save hardware details
+      ansible.builtin.set_fact:
+        slurm_hw: "{{ slurmd_c.stdout }}"
+        gpu_types: "{{ gpus.stdout_lines | map('regex_replace', 'NVIDIA|GeForce| ', '') | map('lower') | list if gpus.rc == 0 else [] }}"
+
+    - name: Create the slurmd override folder
+      ansible.builtin.file:
+        path: /etc/systemd/system/slurmd.service.d
+        state: directory
+        mode: "0755"
+
+    - name: Start slurmd after the GPU is ready
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/slurmd.service.d/gpu.conf
+        content: |
+          [Unit]
+          After=nvidia-persistenced.service
+        mode: "0644"
+      notify: Restart slurmd
+
+    - name: Write slurm.conf and gres.conf
+      ansible.builtin.template:
+        src: "{{ item }}.j2"
+        dest: "/etc/slurm/{{ item }}"
+        mode: "0644"
+      loop: [slurm.conf, gres.conf]
+      notify: [Restart slurmctld, Restart slurmd]
+
+    - name: Write cgroup.conf
+      ansible.builtin.copy:
+        dest: /etc/slurm/cgroup.conf
+        content: |
+          CgroupPlugin=autodetect
+          ConstrainCores=yes
+          ConstrainDevices=yes
+          ConstrainRAMSpace=yes
+        mode: "0644"
+      notify: [Restart slurmctld, Restart slurmd]
+
+    - name: Keep MPI traffic on the direct link
+      ansible.builtin.copy:
+        dest: /etc/profile.d/homelab-mpi.sh
+        content: |
+          export OMPI_MCA_btl_tcp_if_include=10.0.0.0/24
+        mode: "0644"
+
+    - name: Start the Slurm controller
+      ansible.builtin.service:
+        name: slurmctld
+        state: started
+        enabled: true
+      when: "'head' in group_names"
+
+    - name: Start the Slurm node service
+      ansible.builtin.service:
+        name: slurmd
+        state: started
+        enabled: true
